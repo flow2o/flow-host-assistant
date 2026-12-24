@@ -1,0 +1,95 @@
+package com.flowhost.assistant
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.flowhost.assistant.capture.ProjectionService
+import com.flowhost.assistant.data.ScreenshotStore
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { AssistantScreen(this) } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AssistantScreen(context: Context) {
+    val store = remember { ScreenshotStore(context) }
+    var running by remember { mutableStateOf(ProjectionService.isRunning(context)) }
+    var images by remember { mutableStateOf(store.list()) }
+    var status by remember { mutableStateOf("Monitoringni boshlashga tayyor") }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val service = Intent(context, ProjectionService::class.java).apply {
+                action = ProjectionService.ACTION_START
+                putExtra(ProjectionService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ProjectionService.EXTRA_DATA, data)
+            }
+            ContextCompat.startForegroundService(context, service)
+            running = true
+            status = "Ekran kuzatuvi faol. PUBG'ga o'tishingiz mumkin."
+        } else status = "Ekran olish ruxsati berilmadi."
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) { running = ProjectionService.isRunning(context); images = store.list(); delay(2000) }
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF3B82F6), background = Color(0xFF0B1220), surface = Color(0xFF172235))) {
+        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.0", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
+            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
+                        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                            Text("MONITORING STATUS", color = Color.LightGray)
+                            Text(if (running) "ACTIVE" else "READY", color = if (running) Color(0xFF4ADE80) else Color.White, style = MaterialTheme.typography.headlineMedium)
+                            Text(status, color = Color(0xFFCBD5E1))
+                        }
+                    }
+                }
+                item { Text("V1.0 da match turi va natija qo'lda boshqariladi. Avtomatik match aniqlash keyingi bosqichda qo'shiladi.", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall) }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager; permission.launch(mgr.createScreenCaptureIntent()) }, enabled = !running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Boshlash") }
+                        OutlinedButton(onClick = { context.startService(Intent(context, ProjectionService::class.java).setAction(ProjectionService.ACTION_STOP)); running = false; status = "Monitoring to'xtatildi." }, enabled = running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("To'xtatish") }
+                    }
+                }
+                item { Button(onClick = { context.startService(Intent(context, ProjectionService::class.java).setAction(ProjectionService.ACTION_CAPTURE)); status = "Screenshot olish so'rovi yuborildi." }, enabled = running, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Hozir screenshot olish") } }
+                item { Text("SCREENSHOTLAR (${images.size})", color = Color.White, style = MaterialTheme.typography.titleMedium) }
+                if (images.isEmpty()) item { Text("Hozircha screenshot yo'q. Monitoringni yoqing va capture tugmasini bosing.", color = Color(0xFF94A3B8)) }
+                items(images, key = { it.absolutePath }) { file ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { Text(file.name, color = Color.White); Text("${file.length() / 1024} KB", color = Color.LightGray, style = MaterialTheme.typography.labelSmall) }
+                            IconButton(onClick = { store.delete(file); images = store.list() }) { Icon(Icons.Default.Delete, contentDescription = "O'chirish", tint = Color(0xFFF87171)) }
+                        }
+                    }
+                }
+                item { Text("Eslatma: Android ekran olish ruxsati talab qilinadi. PUBG yopilsa, o'yin ekrani mavjud bo'lmaydi. V1.0 avtomatik match aniqlamaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+}
