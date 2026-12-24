@@ -3,6 +3,10 @@ package com.flowhost.assistant
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
+import android.app.AppOpsManager
+import android.os.Process
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +14,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -39,6 +47,15 @@ private fun AssistantScreen(context: Context) {
     var running by remember { mutableStateOf(ProjectionService.isRunning(context)) }
     var images by remember { mutableStateOf(store.list()) }
     var status by remember { mutableStateOf("Monitoringni boshlashga tayyor") }
+    var selectedImage by remember { mutableStateOf<java.io.File?>(null) }
+    var usageAccess by remember { mutableStateOf(hasUsageAccess(context)) }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
@@ -55,11 +72,11 @@ private fun AssistantScreen(context: Context) {
     }
 
     LaunchedEffect(Unit) {
-        while (true) { running = ProjectionService.isRunning(context); images = store.list(); delay(2000) }
+        while (true) { running = ProjectionService.isRunning(context); images = store.list(); usageAccess = hasUsageAccess(context); delay(2000) }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF3B82F6), background = Color(0xFF0B1220), surface = Color(0xFF172235))) {
-        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.0", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
+        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.1", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
@@ -70,26 +87,50 @@ private fun AssistantScreen(context: Context) {
                         }
                     }
                 }
-                item { Text("V1.0 da match turi va natija qo'lda boshqariladi. Avtomatik match aniqlash keyingi bosqichda qo'shiladi.", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall) }
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("PUBG GL / KR aniqlash", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                            Text(if (usageAccess) "Usage Access: ruxsat berilgan" else "Usage Access: ruxsat kerak", color = if (usageAccess) Color(0xFF4ADE80) else Color(0xFFFBBF24))
+                            Text("Screenshot faqat PUBG Global (com.tencent.ig) yoki PUBG KR (com.pubg.krmobile) oldingi planda bo'lganda saqlanadi.", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, modifier = Modifier.fillMaxWidth()) { Text("Usage Access sozlamalari") }
+                        }
+                    }
+                }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager; permission.launch(mgr.createScreenCaptureIntent()) }, enabled = !running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Boshlash") }
                         OutlinedButton(onClick = { context.startService(Intent(context, ProjectionService::class.java).setAction(ProjectionService.ACTION_STOP)); running = false; status = "Monitoring to'xtatildi." }, enabled = running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("To'xtatish") }
                     }
                 }
-                item { Button(onClick = { context.startService(Intent(context, ProjectionService::class.java).setAction(ProjectionService.ACTION_CAPTURE)); status = "Screenshot olish so'rovi yuborildi." }, enabled = running, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Hozir screenshot olish") } }
+                item { Text("Screenshot olish uchun PUBG ochiq tursin, so'ng yuqoridagi doimiy bildirishnomadagi 'PUBG screenshot' tugmasini bosing.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
                 item { Text("SCREENSHOTLAR (${images.size})", color = Color.White, style = MaterialTheme.typography.titleMedium) }
                 if (images.isEmpty()) item { Text("Hozircha screenshot yo'q. Monitoringni yoqing va capture tugmasini bosing.", color = Color(0xFF94A3B8)) }
                 items(images, key = { it.absolutePath }) { file ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) { Text(file.name, color = Color.White); Text("${file.length() / 1024} KB", color = Color.LightGray, style = MaterialTheme.typography.labelSmall) }
+                            Column(Modifier.weight(1f).clickable { selectedImage = file }) { Text(file.name, color = Color.White); Text("${file.length() / 1024} KB • Ko'rish uchun bosing", color = Color.LightGray, style = MaterialTheme.typography.labelSmall) }
                             IconButton(onClick = { store.delete(file); images = store.list() }) { Icon(Icons.Default.Delete, contentDescription = "O'chirish", tint = Color(0xFFF87171)) }
                         }
                     }
                 }
-                item { Text("Eslatma: Android ekran olish ruxsati talab qilinadi. PUBG yopilsa, o'yin ekrani mavjud bo'lmaydi. V1.0 avtomatik match aniqlamaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+                item { Text("Eslatma: Android ekran olish va Usage Access ruxsatlari talab qilinadi. PUBG faol bo'lmaganida screenshot saqlanmaydi. Hozircha match natijasi avtomatik aniqlanmaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
+    selectedImage?.let { file ->
+        val bitmap = remember(file.absolutePath) { BitmapFactory.decodeFile(file.absolutePath) }
+        AlertDialog(
+            onDismissRequest = { selectedImage = null },
+            confirmButton = { TextButton(onClick = { selectedImage = null }) { Text("Yopish") } },
+            title = { Text(file.name) },
+            text = { if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = "Screenshot", modifier = Modifier.fillMaxWidth(), contentScale = ContentScale.Fit) else Text("Rasmni ochib bo'lmadi") }
+        )
+    }
+}
+
+private fun hasUsageAccess(context: Context): Boolean {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    @Suppress("DEPRECATION")
+    return appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
 }

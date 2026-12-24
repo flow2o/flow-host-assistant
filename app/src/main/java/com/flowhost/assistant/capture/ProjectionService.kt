@@ -3,6 +3,7 @@ package com.flowhost.assistant.capture
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -82,8 +83,17 @@ class ProjectionService : Service() {
     }
 
     private fun captureLatest() {
+        if (!PubgForegroundDetector(this).isPubgForeground()) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("PUBG GL/KR aniqlanmadi. PUBG ochiq paytda screenshot oling."))
+            return
+        }
         val bitmap = latestBitmap ?: return
-        try { ScreenshotStore(this).save(bitmap) } catch (_: Exception) { }
+        try {
+            ScreenshotStore(this).save(bitmap)
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("PUBG screenshot saqlandi."))
+        } catch (_: Exception) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("Screenshot saqlanmadi. Qayta urinib ko'ring."))
+        }
     }
 
     private fun stopCapture() {
@@ -111,11 +121,19 @@ class ProjectionService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("FLOW HOST Assistant")
-        .setContentText("Ekran monitoring faol")
-        .setSmallIcon(android.R.drawable.ic_menu_camera)
-        .setOngoing(true).build()
+    private fun buildNotification(message: String = "Monitoring faol • PUBG GL/KR kutilyapti"): Notification {
+        val captureIntent = Intent(this, ProjectionService::class.java).setAction(ACTION_CAPTURE)
+        val capturePendingIntent = PendingIntent.getService(
+            this, 1202, captureIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FLOW HOST Assistant")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .addAction(android.R.drawable.ic_menu_camera, "PUBG screenshot", capturePendingIntent)
+            .setOngoing(true).build()
+    }
 
     override fun onDestroy() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
