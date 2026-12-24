@@ -16,7 +16,15 @@ class ScreenshotStore(private val context: Context) {
         cleanupOldFiles()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val file = File(directory(), "FH_$stamp.jpg")
-        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        val temp = File(directory(), "${file.name}.tmp")
+        try {
+            FileOutputStream(temp).use {
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) { "rasm yozilmadi" }
+            }
+            check(temp.renameTo(file)) { "fayl saqlanmadi" }
+        } finally {
+            temp.delete()
+        }
         return file
     }
 

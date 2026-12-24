@@ -1,14 +1,13 @@
 package com.flowhost.assistant.capture
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
+import android.annotation.SuppressLint
+import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -16,140 +15,222 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.Build
-import android.os.IBinder
+import android.os.*
+import android.provider.Settings
 import android.util.DisplayMetrics
-import android.view.WindowManager
+import android.view.*
+import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.flowhost.assistant.MainActivity
 import com.flowhost.assistant.data.ScreenshotStore
-import java.nio.ByteBuffer
+import kotlin.math.abs
 
 class ProjectionService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private val thread = HandlerThread("capture")
+    private lateinit var worker: Handler
     private var projection: MediaProjection? = null
-    private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
-    private var latestBitmap: Bitmap? = null
+    private var reader: ImageReader? = null   // worker thread only
+    private var frame: Image? = null          // worker thread only
+    private var button: TextView? = null
+    private var busy = false
+    @Volatile private var contentVisible = true
 
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onCreate() { super.onCreate(); createChannel() }
+
+    override fun onCreate() {
+        super.onCreate()
+        thread.start()
+        worker = Handler(thread.looper)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "FLOW HOST monitoring", NotificationManager.IMPORTANCE_LOW))
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startCapture(intent)
-            ACTION_CAPTURE -> captureLatest()
-            ACTION_STOP -> stopCapture()
+            ACTION_START -> if (projection == null) try { start(intent) } catch (e: Exception) {
+                toast("Ekran olishni boshlab bo'lmadi: ${e.message}")
+                stopSelf()
+            }
+            else -> stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun startCapture(intent: Intent) {
-        if (projection != null) return
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else startForeground(NOTIFICATION_ID, notification)
-
-        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-        val data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)
-        if (data == null) { stopCapture(); return }
-
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = manager.getMediaProjection(resultCode, data)
-        val metrics = DisplayMetrics()
+    private fun screen() = DisplayMetrics().also {
         @Suppress("DEPRECATION")
-        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-        reader = ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 2)
-        reader?.setOnImageAvailableListener({ source ->
-            val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try { latestBitmap?.recycle(); latestBitmap = image.toBitmap() } catch (_: Exception) { } finally { image.close() }
-        }, null)
-        projection?.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopCapture() } }, null)
-        display = projection?.createVirtualDisplay("FlowHostCapture", metrics.widthPixels, metrics.heightPixels, metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, null)
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, true).apply()
+        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(it)
+    }
+
+    private fun start(intent: Intent) {
+        ServiceCompat.startForeground(this, 1201, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        @Suppress("DEPRECATION")
+        val data = intent.getParcelableExtra<Intent>(EXTRA_DATA) ?: error("ruxsat ma'lumoti yo'q")
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val p = manager.getMediaProjection(intent.getIntExtra(EXTRA_RESULT_CODE, 0), data) ?: error("ruxsat yo'q")
+        projection = p
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                if (running) toast("Ekran olish to'xtadi. Qayta Boshlash bosing.")
+                stopSelf()
+            }
+            override fun onCapturedContentResize(width: Int, height: Int) { resize(width, height) }
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) { contentVisible = isVisible }
+        }, main)
+        val m = screen()
+        val r = newReader(m.widthPixels, m.heightPixels)
+        worker.post { reader = r }
+        display = p.createVirtualDisplay("FlowHostCapture", m.widthPixels, m.heightPixels, m.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null)
+        showButton()
+        running = true
+    }
+
+    // Keep only the newest frame; convert it to a Bitmap only when the user asks.
+    private fun newReader(w: Int, h: Int) = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
+        setOnImageAvailableListener({ source ->
+            try {
+                source.acquireLatestImage()?.let { frame?.close(); frame = it }
+            } catch (_: IllegalStateException) { }
+        }, worker)
+    }
+
+    // Android 14+ allows one createVirtualDisplay per session, so resize the existing one.
+    private fun resize(w: Int, h: Int) = worker.post {
+        val old = reader
+        if (w <= 0 || h <= 0 || (old != null && old.width == w && old.height == h)) return@post
+        val next = newReader(w, h)
+        frame?.close(); frame = null
+        display?.resize(w, h, screen().densityDpi)
+        display?.surface = next.surface
+        reader = next
+        old?.close()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT < 34 && projection != null) screen().let { resize(it.widthPixels, it.heightPixels) }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showButton() {
+        if (!Settings.canDrawOverlays(this)) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val size = (52 * resources.displayMetrics.density).toInt()
+        val params = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            y = size * 2
+        }
+        val view = TextView(this).apply {
+            text = "📸"; textSize = 24f; gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(150, 16, 27, 44))
+        }
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        view.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = params.x; startY = params.y; moved = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX; val dy = e.rawY - downY
+                    if (moved || abs(dx) > 16 || abs(dy) > 16) {
+                        moved = true
+                        params.x = startX + dx.toInt(); params.y = startY + dy.toInt()
+                        wm.updateViewLayout(view, params)
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!moved) capture()
+            }
+            true
+        }
+        wm.addView(view, params)
+        button = view
+    }
+
+    private fun capture() {
+        if (busy) return
+        busy = true
+        worker.post {
+            val inPubg = contentVisible &&
+                runCatching { PubgForegroundDetector(this).isPubgForeground() }.getOrDefault(false)
+            main.post {
+                if (!running) return@post
+                if (!inPubg) {
+                    busy = false
+                    toast("PUBG GL/KR ekranda emas (Usage Access ruxsatini tekshiring).")
+                } else shoot()
+            }
+        }
+    }
+
+    private fun shoot() {
+        button?.visibility = View.INVISIBLE
+        // Wait until a frame without the button has been delivered.
+        main.postDelayed({
+            worker.post {
+                val result = runCatching {
+                    val bitmap = (frame ?: error("kadr hali kelmadi, qayta bosing")).toBitmap()
+                    try { ScreenshotStore(this).save(bitmap) } finally { bitmap.recycle() }
+                }
+                main.post {
+                    result.exceptionOrNull()?.let { toast("Saqlanmadi: ${it.message}") }
+                    button?.visibility = View.VISIBLE
+                    button?.text = if (result.isSuccess) "✅" else "❌"
+                    main.postDelayed({ button?.text = "📸"; busy = false }, 1000)
+                }
+            }
+        }, 400)
     }
 
     private fun Image.toBitmap(): Bitmap {
         val plane = planes[0]
-        val buffer: ByteBuffer = plane.buffer
-        val pixelStride = plane.pixelStride
-        val rowPadding = plane.rowStride - pixelStride * width
-        val paddedWidth = width + rowPadding / pixelStride
-        val padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+        val source = plane.buffer.apply { rewind() }
+        val buffer = java.nio.ByteBuffer.allocateDirect(plane.rowStride * height)
+        buffer.put(source)
+        buffer.rewind()
+        val padded = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, height, Bitmap.Config.ARGB_8888)
         padded.copyPixelsFromBuffer(buffer)
         val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
         if (cropped !== padded) padded.recycle()
         return cropped
     }
 
-    private fun captureLatest() {
-        if (!PubgForegroundDetector(this).isPubgForeground()) {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("PUBG GL/KR aniqlanmadi. PUBG ochiq paytda screenshot oling."))
-            return
-        }
-        val bitmap = latestBitmap ?: return
-        try {
-            ScreenshotStore(this).save(bitmap)
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("PUBG screenshot saqlandi."))
-        } catch (_: Exception) {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification("Screenshot saqlanmadi. Qayta urinib ko'ring."))
-        }
-    }
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    private fun stopCapture() {
-        if (projection == null && reader == null && display == null) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
-        }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
-        try { display?.release() } catch (_: Exception) { }
-        display = null
-        try { reader?.close() } catch (_: Exception) { }
-        reader = null
-        val oldProjection = projection
-        projection = null
-        try { oldProjection?.stop() } catch (_: Exception) { }
-        latestBitmap?.recycle(); latestBitmap = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun createChannel() {
-        val channel = NotificationChannel(CHANNEL_ID, "FLOW HOST monitoring", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(message: String = "Monitoring faol • PUBG GL/KR kutilyapti"): Notification {
-        val captureIntent = Intent(this, ProjectionService::class.java).setAction(ACTION_CAPTURE)
-        val capturePendingIntent = PendingIntent.getService(
-            this, 1202, captureIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 2, Intent(this, ProjectionService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("FLOW HOST Assistant")
-            .setContentText(message)
+            .setContentText("Monitoring faol. PUBG ustidagi 📸 tugmasini bosing.")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .addAction(android.R.drawable.ic_menu_camera, "PUBG screenshot", capturePendingIntent)
+            .setContentIntent(open)
+            .addAction(0, "To'xtatish", stop)
             .setOngoing(true).build()
     }
 
     override fun onDestroy() {
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
+        running = false
+        main.removeCallbacksAndMessages(null)
+        button?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) }
+        button = null
+        display?.release(); display = null
+        val p = projection; projection = null
+        p?.stop()
+        worker.post { frame?.close(); frame = null; reader?.close(); reader = null }
+        thread.quitSafely()
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_START = "com.flowhost.assistant.START"
-        const val ACTION_CAPTURE = "com.flowhost.assistant.CAPTURE"
         const val ACTION_STOP = "com.flowhost.assistant.STOP"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "projection_data"
-        private const val CHANNEL_ID = "flow_host_monitor"
-        private const val NOTIFICATION_ID = 1201
-        private const val PREFS = "flow_host_state"
-        private const val KEY_RUNNING = "monitoring_running"
-        fun isRunning(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RUNNING, false)
+        private const val CHANNEL = "flow_host_monitor"
+        @Volatile private var running = false
+        fun isRunning(context: Context) = running
     }
 }

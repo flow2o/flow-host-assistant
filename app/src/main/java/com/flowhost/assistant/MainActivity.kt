@@ -35,6 +35,8 @@ import androidx.core.content.ContextCompat
 import com.flowhost.assistant.capture.ProjectionService
 import com.flowhost.assistant.data.ScreenshotStore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { AssistantScreen(this) } }
@@ -72,11 +74,11 @@ private fun AssistantScreen(context: Context) {
     }
 
     LaunchedEffect(Unit) {
-        while (true) { running = ProjectionService.isRunning(context); images = store.list(); usageAccess = hasUsageAccess(context); delay(2000) }
+        while (true) { val now = ProjectionService.isRunning(context); if (running && !now) status = "Monitoring to'xtagan."; running = now; images = withContext(Dispatchers.IO) { store.list() }; usageAccess = hasUsageAccess(context); delay(2000) }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF3B82F6), background = Color(0xFF0B1220), surface = Color(0xFF172235))) {
-        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.1", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
+        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.2", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
@@ -99,13 +101,13 @@ private fun AssistantScreen(context: Context) {
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager; permission.launch(mgr.createScreenCaptureIntent()) }, enabled = !running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Boshlash") }
+                        Button(onClick = { if (!hasUsageAccess(context)) { status = "Avval Usage Access ruxsatini bering."; context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } else if (!Settings.canDrawOverlays(context)) { status = "Avval 'ustida ko'rsatish' ruxsatini bering, keyin qayta Boshlash bosing."; context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))) } else { val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager; permission.launch(mgr.createScreenCaptureIntent()) } }, enabled = !running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Boshlash") }
                         OutlinedButton(onClick = { context.startService(Intent(context, ProjectionService::class.java).setAction(ProjectionService.ACTION_STOP)); running = false; status = "Monitoring to'xtatildi." }, enabled = running, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("To'xtatish") }
                     }
                 }
-                item { Text("Screenshot olish uchun PUBG ochiq tursin, so'ng yuqoridagi doimiy bildirishnomadagi 'PUBG screenshot' tugmasini bosing.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+                item { Text("PUBG ustidagi 📸 tugmasini bosing (uni surish mumkin). Android 14+ da ruxsat oynasida 'Bitta ilova' va PUBG'ni tanlang: bildirishnomalar rasmga tushmaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
                 item { Text("SCREENSHOTLAR (${images.size})", color = Color.White, style = MaterialTheme.typography.titleMedium) }
-                if (images.isEmpty()) item { Text("Hozircha screenshot yo'q. Monitoringni yoqing va capture tugmasini bosing.", color = Color(0xFF94A3B8)) }
+                if (images.isEmpty()) item { Text("Hozircha screenshot yo'q. Monitoringni yoqing va PUBG ustidagi 📸 tugmasini bosing.", color = Color(0xFF94A3B8)) }
                 items(images, key = { it.absolutePath }) { file ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -119,7 +121,7 @@ private fun AssistantScreen(context: Context) {
         }
     }
     selectedImage?.let { file ->
-        val bitmap = remember(file.absolutePath) { BitmapFactory.decodeFile(file.absolutePath) }
+        val bitmap = remember(file.absolutePath) { BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 2 }) }
         AlertDialog(
             onDismissRequest = { selectedImage = null },
             confirmButton = { TextButton(onClick = { selectedImage = null }) { Text("Yopish") } },
