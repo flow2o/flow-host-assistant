@@ -58,7 +58,7 @@ class ProjectionService : Service() {
                 if (scroller != null) wait = 2500L   // let the gesture finish and the list settle
                 main.post {
                     if (!busy) button?.text = "✅$n"
-                    scroller?.scroll(width * 0.69f, height * 0.75f, height * 0.40f)
+                    scroller?.scroll(width * 0.69f, height * 0.86f, height * 0.86f - height * (3 * watcher.groupHeightFraction))
                 }
             }
             worker.postDelayed(this, wait)
