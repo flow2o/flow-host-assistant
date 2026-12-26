@@ -34,11 +34,35 @@ jobs:
           yes | "$SDKMANAGER" --licenses
           "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Prepare keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.FLOW_HOST_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/flowhost.jks"
+            echo "FLOW_HOST_KEYSTORE_PATH=$RUNNER_TEMP/flowhost.jks" >> "$GITHUB_ENV"
+          fi
+
+      # Without the real keystore (above), builds fall back to the debug key. GitHub Actions
+      # gives every run a brand-new machine, so that debug key would be different every time
+      # too, and installs would still need an uninstall first. Caching it keeps it the same
+      # across runs until real secrets are added.
+      - name: Cache debug keystore
+        if: env.FLOW_HOST_KEYSTORE_PATH == ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: flow-host-debug-keystore
+
+      - name: Build release APK
+        env:
+          FLOW_HOST_KEYSTORE_PASSWORD: ${{ secrets.FLOW_HOST_KEYSTORE_PASSWORD }}
+          FLOW_HOST_KEY_ALIAS: ${{ secrets.FLOW_HOST_KEY_ALIAS }}
+          FLOW_HOST_KEY_PASSWORD: ${{ secrets.FLOW_HOST_KEY_PASSWORD }}
+        run: gradle assembleRelease
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: flow-host-assistant-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: flow-host-assistant-release
+          path: app/build/outputs/apk/release/app-release.apk

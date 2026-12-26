@@ -4,20 +4,35 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 
-/** Checks whether the most recently resumed app is PUBG GL or KR (needs Usage Access). */
+/**
+ * PUBG counts as in front while one of its activities is resumed and not yet paused.
+ * Events from other apps (game panels, popups) do not cancel that. Needs Usage Access.
+ */
 class PubgForegroundDetector(context: Context) {
     private val usage = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
 
+    /** Last resumed app, shown in the error message to diagnose failures. */
+    var lastApp: String = "noma'lum"
+        private set
+
     fun isPubgForeground(): Boolean {
         val end = System.currentTimeMillis()
-        // Long window: a match produces no new events for many minutes.
         val events = usage.queryEvents(end - 12 * 60 * 60 * 1000L, end)
         val event = UsageEvents.Event()
-        var last: String? = null
+        val resumed = mutableSetOf<String>()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) last = event.packageName
+            val pubg = event.packageName == "com.tencent.ig" || event.packageName == "com.pubg.krmobile"
+            val key = "${event.packageName}/${event.className}"
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    lastApp = event.packageName
+                    if (pubg) resumed.add(key)
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> resumed.remove(key)
+            }
         }
-        return last == "com.tencent.ig" || last == "com.pubg.krmobile"
+        return resumed.isNotEmpty()
     }
 }

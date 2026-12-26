@@ -25,6 +25,10 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,6 +54,7 @@ private fun AssistantScreen(context: Context) {
     var images by remember { mutableStateOf(store.list()) }
     var status by remember { mutableStateOf("Monitoringni boshlashga tayyor") }
     var selectedImage by remember { mutableStateOf<java.io.File?>(null) }
+    var tab by remember { mutableStateOf(0) }
     var usageAccess by remember { mutableStateOf(hasUsageAccess(context)) }
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -78,8 +83,20 @@ private fun AssistantScreen(context: Context) {
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF3B82F6), background = Color(0xFF0B1220), surface = Color(0xFF172235))) {
-        Scaffold(topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.2", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) }, containerColor = Color(0xFF0B1220)) { padding ->
+        Scaffold(
+            topBar = { TopAppBar(title = { Column { Text("FLOW HOST"); Text("ASSISTANT • V1.2.1", style = MaterialTheme.typography.labelSmall) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF101B2C), titleContentColor = Color.White)) },
+            bottomBar = {
+                NavigationBar(containerColor = Color(0xFF101B2C)) {
+                    val items = listOf(Triple("Bosh", Icons.Default.Home, 0), Triple("Screenshotlar", Icons.Default.Image, 1), Triple("Sozlamalar", Icons.Default.Settings, 2), Triple("Yordam", Icons.Default.Help, 3))
+                    items.forEach { (label, icon, i) ->
+                        NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, null) }, label = { Text(label) })
+                    }
+                }
+            },
+            containerColor = Color(0xFF0B1220)
+        ) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (tab == 0) {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172235))) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -106,6 +123,9 @@ private fun AssistantScreen(context: Context) {
                     }
                 }
                 item { Text("PUBG ustidagi 📸 tugmasini bosing (uni surish mumkin). Android 14+ da ruxsat oynasida 'Bitta ilova' va PUBG'ni tanlang: bildirishnomalar rasmga tushmaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+                item { Text("Oxirgi screenshot: ${images.maxByOrNull { it.lastModified() }?.let { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(it.lastModified())) } ?: "hali yo'q"}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall) }
+                }
+                if (tab == 1) {
                 item { Text("SCREENSHOTLAR (${images.size})", color = Color.White, style = MaterialTheme.typography.titleMedium) }
                 if (images.isEmpty()) item { Text("Hozircha screenshot yo'q. Monitoringni yoqing va PUBG ustidagi 📸 tugmasini bosing.", color = Color(0xFF94A3B8)) }
                 items(images, key = { it.absolutePath }) { file ->
@@ -116,7 +136,19 @@ private fun AssistantScreen(context: Context) {
                         }
                     }
                 }
-                item { Text("Eslatma: Android ekran olish va Usage Access ruxsatlari talab qilinadi. PUBG faol bo'lmaganida screenshot saqlanmaydi. Hozircha match natijasi avtomatik aniqlanmaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+                }
+                if (tab == 2) {
+                item { Text("SOZLAMALAR", color = Color.White, style = MaterialTheme.typography.titleMedium) }
+                item { OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, modifier = Modifier.fillMaxWidth()) { Text("Usage Access sozlamalari") } }
+                item { OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))) }, modifier = Modifier.fillMaxWidth()) { Text("'Ustida ko'rsatish' ruxsati") } }
+                item { Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Avto-surish ruxsati (ban xavfi bor)") } }
+                item { Text("Screenshotlar 7 kundan keyin avtomatik o'chiriladi. Telegram integratsiyasi hali qo'shilmagan.", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall) }
+                }
+                if (tab == 3) {
+                item { Text("YORDAM", color = Color.White, style = MaterialTheme.typography.titleMedium) }
+                item { Text("1. Usage Access va 'ustida ko'rsatish' ruxsatlarini bering.\n2. Boshlash tugmasini bosing va PUBG'ni oching.\n3. Android 14+ bo'lsa, ruxsat oynasida 'Bitta ilova' → PUBG'ni tanlang.\n4. PUBG ustidagi 📸 tugmasi bilan qo'lda, yoki natija ekranida avto-surish bilan avtomatik screenshot oling.\n5. Screenshotlar ro'yxati shu ilovada saqlanadi va 7 kunda o'chadi.", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall) }
+                item { Text("Eslatma: Android ekran olish va Usage Access ruxsatlari talab qilinadi. PUBG faol bo'lmaganida screenshot saqlanmaydi.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall) }
+                }
             }
         }
     }

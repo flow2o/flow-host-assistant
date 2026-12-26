@@ -6,13 +6,32 @@ plugins {
 
 android {
     namespace = "com.flowhost.assistant"
+    signingConfigs {
+        create("release") {
+            val path = System.getenv("FLOW_HOST_KEYSTORE_PATH")
+            if (path != null) {
+                storeFile = file(path)
+                storePassword = System.getenv("FLOW_HOST_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("FLOW_HOST_KEY_ALIAS")
+                keyPassword = System.getenv("FLOW_HOST_KEY_PASSWORD")
+            }
+        }
+    }
     compileSdk = 35
     defaultConfig {
         applicationId = "com.flowhost.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
+        versionCode = 9
         versionName = "1.2.0"
+    }
+    buildTypes {
+        getByName("release") {
+            // Falls back to the debug key only until the keystore secrets are added (see README);
+            // once they are, every release is signed the same way and updates install in place.
+            signingConfig = if (System.getenv("FLOW_HOST_KEYSTORE_PATH") != null)
+                signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {

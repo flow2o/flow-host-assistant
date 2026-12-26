@@ -38,6 +38,32 @@ class ProjectionService : Service() {
     private var button: TextView? = null
     private var busy = false
     @Volatile private var contentVisible = true
+    private val watcher = ResultWatcher()
+
+    // Watches for the result list; the user scrolls, the app saves each new position.
+    private val tick = object : Runnable {
+        override fun run() {
+            var wait = 600L
+            runCatching {
+                val image = frame ?: return@runCatching
+                val signature = watcher.check(image) ?: return@runCatching
+                if (!contentVisible || !PubgForegroundDetector(this@ProjectionService).isPubgForeground()) return@runCatching
+                val bitmap = image.toBitmap()
+                try { ScreenshotStore(this@ProjectionService).save(bitmap) } finally { bitmap.recycle() }
+                watcher.markSaved(signature)
+                val n = watcher.count
+                val width = image.width
+                val height = image.height
+                val scroller = ScrollService.instance
+                if (scroller != null) wait = 2500L   // let the gesture finish and the list settle
+                main.post {
+                    if (!busy) button?.text = "✅$n"
+                    scroller?.scroll(width * 0.69f, height * 0.75f, height * 0.40f)
+                }
+            }
+            worker.postDelayed(this, wait)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -87,6 +113,7 @@ class ProjectionService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null)
         showButton()
         running = true
+        worker.post(tick)
     }
 
     // Keep only the newest frame; convert it to a Bitmap only when the user asks.
@@ -153,13 +180,14 @@ class ProjectionService : Service() {
         if (busy) return
         busy = true
         worker.post {
+            val detector = PubgForegroundDetector(this)
             val inPubg = contentVisible &&
-                runCatching { PubgForegroundDetector(this).isPubgForeground() }.getOrDefault(false)
+                runCatching { detector.isPubgForeground() }.getOrDefault(false)
             main.post {
                 if (!running) return@post
                 if (!inPubg) {
                     busy = false
-                    toast("PUBG GL/KR ekranda emas (Usage Access ruxsatini tekshiring).")
+                    toast("PUBG aniqlanmadi. Oxirgi ilova: ${detector.lastApp}")
                 } else shoot()
             }
         }
@@ -219,6 +247,7 @@ class ProjectionService : Service() {
         display?.release(); display = null
         val p = projection; projection = null
         p?.stop()
+        worker.removeCallbacks(tick)
         worker.post { frame?.close(); frame = null; reader?.close(); reader = null }
         thread.quitSafely()
         super.onDestroy()
